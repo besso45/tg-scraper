@@ -16,7 +16,15 @@ jobs:
         with:
           python-version: "3.11"
 
+      - name: Install Telethon
+        run: pip install telethon
+
       - name: Run scraper
+        env:
+          TG_API_ID: ${{ secrets.TG_API_ID }}
+          TG_API_HASH: ${{ secrets.TG_API_HASH }}
+          TG_PHONE: ${{ secrets.TG_PHONE }}
+          TG_SESSION_B64: ${{ secrets.TG_SESSION_B64 }}
         run: python tg_comments_no_account.py
 
       - name: Upload results
