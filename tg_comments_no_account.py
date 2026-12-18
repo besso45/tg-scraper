@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 # language: Python 3.11+, file: tg_comments_no_account.py
-# Сбор username'ов из комментариев публичных каналов Telegram.
+# Сбор username'ов из комментариев канала focusneloh.
 # Без аккаунта, api_id, api_hash. Только стандартная библиотека Python.
-# Требует: ничего. Запуск: python tg_comments_no_account.py
 
 import json
 import re
@@ -16,15 +15,17 @@ from urllib.request import Request, urlopen
 
 # ── НАСТРОЙКИ ──────────────────────────────────────────────────────────────
 CHANNELS = [
-    "durov",
-    "telegram",
+    "focusneloh",
 ]
 
-MAX_POSTS_PER_CHANNEL = 50      # сколько последних постов канала смотреть
+MAX_POSTS_PER_CHANNEL = 30      # сколько последних постов канала смотреть
 MAX_COMMENTS_PER_POST = 200     # потолок комментариев на один пост
-DELAY_BETWEEN_POSTS = 1.0       # пауза между постами, сек
-DELAY_BETWEEN_CHANNELS = 3.0    # пауза между каналами, сек
-USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+DELAY_BETWEEN_POSTS = 1.2       # пауза между постами, сек
+USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Chrome/122.0.0.0 Safari/537.36"
+)
 # ───────────────────────────────────────────────────────────────────────────
 
 BASE = "https://t.me"
@@ -97,8 +98,17 @@ def parse_comments_html(chunk: str) -> list[dict]:
     return parser.comments
 
 
-def fetch(url: str, data: dict | None = None, timeout: int = 30) -> str:
-    headers = {"User-Agent": USER_AGENT}
+def fetch(url: str, data: dict | None = None, timeout: int = 30, referer: str | None = None) -> str:
+    headers = {
+        "User-Agent": USER_AGENT,
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "ru-RU,ru;q=0.9,en;q=0.8",
+        "Cache-Control": "no-cache",
+        "Pragma": "no-cache",
+        "Upgrade-Insecure-Requests": "1",
+    }
+    if referer:
+        headers["Referer"] = referer
     body = None
     if data is not None:
         body = urlencode(data).encode("utf-8")
@@ -111,19 +121,23 @@ def fetch(url: str, data: dict | None = None, timeout: int = 30) -> str:
 def get_channel_posts(channel: str, limit: int) -> list[int]:
     post_ids: list[int] = []
     before = None
+    page_url = f"{BASE}/s/{channel}"
 
     while len(post_ids) < limit:
-        url = f"{BASE}/s/{channel}"
+        url = page_url
         if before:
             url += "?" + urlencode({"before": before})
         try:
-            page = fetch(url)
+            page = fetch(url, referer=f"{BASE}/{channel}")
         except (HTTPError, URLError, TimeoutError) as exc:
             print(f"[!] Канал {channel}: {exc}", file=sys.stderr)
             break
 
+        print(f"    страница {url} — {len(page)} символов")
+
         ids = [int(x) for x in re.findall(r'data-post-id="[^/]+/(\d+)"', page)]
         if not ids:
+            print("    [!] посты не найдены в HTML (возможно, канал скрыт от веб-версии)", file=sys.stderr)
             break
         post_ids.extend(ids)
 
@@ -131,20 +145,22 @@ def get_channel_posts(channel: str, limit: int) -> list[int]:
         if not m or m.group(1) == before:
             break
         before = m.group(1)
-        time.sleep(0.5)
+        time.sleep(0.6)
 
     return post_ids[:limit]
 
 
 def fetch_post_comments(channel: str, post_id: int, limit: int) -> list[dict]:
     url = f"{BASE}/{channel}/{post_id}?embed=1&discussion=1"
+    referer = f"{BASE}/{channel}/{post_id}"
     try:
-        page = fetch(url)
+        page = fetch(url, referer=referer)
     except (HTTPError, URLError, TimeoutError) as exc:
         print(f"  [!] Пост {post_id}: {exc}", file=sys.stderr)
         return []
 
     if 'name="discussion_hash"' not in page:
+        print(f"  [-] Пост {post_id}: обсуждение не найдено", file=sys.stderr)
         return []
 
     form: dict[str, str] = {}
@@ -172,7 +188,11 @@ def fetch_post_comments(channel: str, post_id: int, limit: int) -> list[dict]:
 
     while api_url and before_id and len(all_comments) < limit:
         try:
-            chunk = fetch(api_url, data={**form, "method": "loadComments", "before_id": before_id})
+            chunk = fetch(
+                api_url,
+                data={**form, "method": "loadComments", "before_id": before_id},
+                referer=url,
+            )
         except (HTTPError, URLError, TimeoutError) as exc:
             print(f"  [!] Пост {post_id} loadComments: {exc}", file=sys.stderr)
             break
@@ -217,19 +237,20 @@ def main() -> None:
         post_ids = get_channel_posts(channel, MAX_POSTS_PER_CHANNEL)
         print(f"    найдено постов: {len(post_ids)}")
 
+        found_with_comments = 0
         for i, post_id in enumerate(post_ids, 1):
             comments = fetch_post_comments(channel, post_id, MAX_COMMENTS_PER_POST)
+            if comments:
+                found_with_comments += 1
             for c in comments:
                 u = c["username"].lower()
                 if u not in seen_usernames:
                     seen_usernames.add(u)
                     c["channel"] = channel
                     all_results.append(c)
-            if i % 10 == 0:
-                print(f"    обработано постов: {i}/{len(post_ids)}")
+            if i % 5 == 0:
+                print(f"    обработано постов: {i}/{len(post_ids)}, с комментариями: {found_with_comments}")
             time.sleep(DELAY_BETWEEN_POSTS)
-
-        time.sleep(DELAY_BETWEEN_CHANNELS)
 
     out_json = Path("usernames.json")
     out_json.write_text(json.dumps(all_results, ensure_ascii=False, indent=2), encoding="utf-8")
