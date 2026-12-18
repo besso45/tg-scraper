@@ -4,6 +4,8 @@
 # Требует: pip install telethon
 
 import asyncio
+import base64
+import gzip
 import json
 import os
 import sys
@@ -11,6 +13,7 @@ from pathlib import Path
 
 from telethon import TelegramClient
 from telethon.errors import FloodWaitError
+from telethon.tl.functions.channels import GetFullChannelRequest
 
 API_ID = int(os.environ["TG_API_ID"])
 API_HASH = os.environ["TG_API_HASH"]
@@ -18,17 +21,18 @@ PHONE = os.environ["TG_PHONE"]
 SESSION_B64 = os.environ.get("TG_SESSION_B64", "")
 
 CHANNELS = ["cs3news"]
-MAX_POSTS_PER_CHANNEL = 100
+MAX_POSTS_PER_CHANNEL = 50
 MAX_COMMENTS_PER_POST = 300
-DELAY_BETWEEN_POSTS = 1.5
+DELAY_BETWEEN_POSTS = 2.0
 
 
 def load_session() -> str:
-    """Восстановить файл сессии из base64-секрета, если он есть."""
-    import base64
+    """Восстановить файл сессии из base64-секрета (gzip или сырой)."""
     if not SESSION_B64:
         return ""
     raw = base64.b64decode(SESSION_B64.encode())
+    if raw[:2] == b"\x1f\x8b":
+        raw = gzip.decompress(raw)
     Path("scraper.session").write_bytes(raw)
     return "scraper"
 
@@ -36,8 +40,8 @@ def load_session() -> str:
 async def main() -> None:
     session_name = load_session() or "scraper"
     client = TelegramClient(session_name, API_ID, API_HASH)
-
     await client.start(phone=PHONE)
+
     me = await client.get_me()
     print(f"[*] Вошли как: {me.username or me.id}")
 
@@ -46,10 +50,6 @@ async def main() -> None:
 
     for channel in CHANNELS:
         entity = await client.get_entity(channel)
-        full = await client.get_entity(entity)
-
-        # Связанная группа обсуждений
-        from telethon.tl.functions.channels import GetFullChannelRequest
         full_info = await client(GetFullChannelRequest(entity))
         linked_id = getattr(full_info.full_chat, "linked_chat_id", None)
 
@@ -60,7 +60,10 @@ async def main() -> None:
         print(f"[*] {channel}: связанная группа {linked_id}")
 
         messages = await client.get_messages(entity, limit=MAX_POSTS_PER_CHANNEL)
-        posts_with_comments = [m for m in messages if getattr(m, "replies", None) and m.replies.replies > 0]
+        posts_with_comments = [
+            m for m in messages
+            if getattr(m, "replies", None) and m.replies.replies > 0
+        ]
         print(f"    постов с комментариями: {len(posts_with_comments)}")
 
         for i, post in enumerate(posts_with_comments, 1):
@@ -94,14 +97,14 @@ async def main() -> None:
                 print(f"    обработано {i}/{len(posts_with_comments)}, собрано {len(all_results)}")
             await asyncio.sleep(DELAY_BETWEEN_POSTS)
 
-    # Сохранить обновлённую сессию обратно в base64 для следующего запуска
-    import base64
-    if Path("scraper.session").exists():
-        b64 = base64.b64encode(Path("scraper.session").read_bytes()).decode()
-        print(f"[*] SESSION_B64_UPDATE={b64[:80]}...")
-
-    Path("usernames.json").write_text(json.dumps(all_results, ensure_ascii=False, indent=2), encoding="utf-8")
-    unique = sorted({r["username"] for r in all_results if r["username"]}, key=str.lower)
+    Path("usernames.json").write_text(
+        json.dumps(all_results, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+    unique = sorted(
+        {r["username"] for r in all_results if r["username"]},
+        key=str.lower,
+    )
     Path("usernames.txt").write_text("\n".join(unique), encoding="utf-8")
 
     print(f"[+] Готово: записей {len(all_results)}, уникальных username {len(unique)}")
